@@ -20,9 +20,11 @@ create policy "Utilizatorii își actualizează profilul"
   using (auth.uid() = id)
   with check (auth.uid() = id);
 
-insert into storage.buckets (id, name, public)
-values ('materiale', 'materiale', true)
-on conflict (id) do update set public = true;
+insert into storage.buckets (id, name, public, file_size_limit)
+values ('materiale', 'materiale', true, 10485760)
+on conflict (id) do update set
+  public = true,
+  file_size_limit = 10485760;
 
 drop policy if exists "Utilizatorii pot încărca materiale" on storage.objects;
 create policy "Utilizatorii pot încărca materiale"
@@ -36,6 +38,15 @@ create policy "Utilizatorii pot încărca materiale"
 drop policy if exists "Utilizatorii pot accesa propriile fișiere" on storage.objects;
 create policy "Utilizatorii pot accesa propriile fișiere"
   on storage.objects for select
+  to authenticated
+  using (
+    bucket_id = 'materiale'
+    and (storage.foldername(name))[1] = auth.uid()::text
+  );
+
+drop policy if exists "Utilizatorii își pot șterge propriile fișiere" on storage.objects;
+create policy "Utilizatorii își pot șterge propriile fișiere"
+  on storage.objects for delete
   to authenticated
   using (
     bucket_id = 'materiale'

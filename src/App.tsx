@@ -29,11 +29,12 @@ import {
   Search,
   Share2,
   Sparkles,
+  Trash2,
   X,
 } from 'lucide-react'
 import { Link, Route, Routes, useLocation, useNavigate, useParams } from 'react-router-dom'
 import { supabase } from './lib/supabase'
-import { getLocalFile, saveLocalFile } from './lib/localFiles'
+import { getLocalFile } from './lib/localFiles'
 import './App.css'
 
 type Materie = {
@@ -51,6 +52,15 @@ type Material = {
   este_public: boolean
   cod_share: string | null
   created_at?: string
+}
+
+type FileMaterialInfo = {
+  path?: string
+  url?: string
+  name: string
+  type: string
+  size: number
+  localFileId?: string
 }
 
 type Sesiune = {
@@ -210,22 +220,23 @@ function StudyApp() {
     tip: 'notita' | 'link' | 'fisier'
     continut: string
     file?: File
-    local?: boolean
     folder_id?: string
   }) => {
     const client = supabase
     if (!client) throw new Error('Conexiunea cu serviciul nu este disponibilă.')
     let continut = values.continut
-    if (values.tip === 'fisier' && values.file && !values.local) {
-      const safeName = values.file.name.replace(/[^a-zA-Z0-9._-]/g, '_')
-      const path = `${user.id}/${crypto.randomUUID()}-${safeName}`
+    if (values.tip === 'fisier') {
+      if (!values.file) throw new Error('Alege un fișier de încărcat.')
+      if (values.file.size > 10 * 1024 * 1024) throw new Error('Fișierul depășește limita de 10 MB.')
+      const path = `${user.id}/${Date.now()}_${values.file.name}`
       const { error: uploadError } = await client.storage.from('materiale').upload(path, values.file, {
         cacheControl: '3600',
         upsert: false,
       })
-      if (uploadError) throw new Error(`Fișierul nu a putut fi încărcat în cont: ${uploadError.message}`)
+      if (uploadError) throw new Error(explainStorageError(uploadError.message))
       const { data } = client.storage.from('materiale').getPublicUrl(path)
       continut = JSON.stringify({
+        path,
         url: data.publicUrl,
         name: values.file.name,
         type: values.file.type,
@@ -241,7 +252,18 @@ function StudyApp() {
       este_public: false,
       cod_share: null,
     }).select('id').maybeSingle()
-    if (error) throw error
+    if (error) {
+      if (values.tip === 'fisier') {
+        const info = getFileMaterialInfo(continut)
+        if (info?.path) {
+          const { error: cleanupError } = await client.storage.from('materiale').remove([info.path])
+          if (cleanupError) {
+            throw new Error(`Materialul nu a putut fi salvat în listă (${error.message}), iar fișierul încărcat nu a putut fi șters din stocare (${cleanupError.message}).`)
+          }
+        }
+      }
+      throw error
+    }
     if (inserted && values.folder_id) writeMaterialFolder(user.id, inserted.id, values.folder_id)
     await loadData()
     notify('Materialul a fost salvat.')
@@ -250,14 +272,13 @@ function StudyApp() {
 
   const shareMaterial = async (material: Material) => {
     if (material.tip === 'fisier') {
-      try {
-        const info = JSON.parse(material.continut) as { localFileId?: string }
-        if (info.localFileId) {
-          notify('Fișierele păstrate local nu pot fi incluse într-un link public.', 'error')
-          return
-        }
-      } catch {
+      const info = getFileMaterialInfo(material.continut)
+      if (!info) {
         notify('Fișierul nu poate fi partajat.', 'error')
+        return
+      }
+      if (info.localFileId) {
+        notify('Fișierele păstrate local nu pot fi incluse într-un link public.', 'error')
         return
       }
     }
@@ -295,6 +316,27 @@ function StudyApp() {
       await loadData()
       notify('Partajarea a fost oprită.')
     }
+  }
+
+  const deleteMaterial = async (material: Material) => {
+    if (!window.confirm(`Ștergi „${material.titlu}”? Această acțiune nu poate fi anulată.`)) return
+    const client = supabase
+    if (!client) return
+    const fileInfo = material.tip === 'fisier' ? getFileMaterialInfo(material.continut) : null
+    if (fileInfo?.path && fileInfo.path.split('/')[0] === user.id && !fileInfo.localFileId) {
+      const { error: storageError } = await client.storage.from('materiale').remove([fileInfo.path])
+      if (storageError) {
+        notify(`Fișierul nu a putut fi șters din stocare: ${storageError.message}`, 'error')
+        return
+      }
+    }
+    const { error } = await client.from('materiale').delete().eq('id', material.id).eq('user_id', user.id)
+    if (error) {
+      notify(`Materialul nu a putut fi șters: ${error.message}`, 'error')
+      return
+    }
+    setMateriale((current) => current.filter((item) => item.id !== material.id))
+    notify('Materialul a fost șters.')
   }
 
   const addSession = async (values: {
@@ -450,6 +492,7 @@ function StudyApp() {
             onAddFolder={() => setModal('folder')}
             onAddMaterial={() => setModal('material')}
             onShare={shareMaterial}
+            onDelete={deleteMaterial}
             onOpen={setActiveMaterial}
             loading={loading}
           />
@@ -577,10 +620,11 @@ function SessionCard({ session, subject, material, onMark, onOpenMaterial, showD
   )
 }
 
-function MaterialsPage({ materii, materiale, subfolders, userId, onAddSubject, onAddFolder, onAddMaterial, onShare, onOpen, loading }: {
+function MaterialsPage({ materii, materiale, subfolders, userId, onAddSubject, onAddFolder, onAddMaterial, onShare, onDelete, onOpen, loading }: {
   materii: Materie[]; materiale: Material[]; subfolders: Subfolder[]; userId: string
   onAddSubject: () => void; onAddFolder: () => void; onAddMaterial: () => void
-  onShare: (material: Material) => void; onOpen: (material: Material) => void; loading: boolean
+  onShare: (material: Material) => void; onDelete: (material: Material) => void
+  onOpen: (material: Material) => void; loading: boolean
 }) {
   const [selected, setSelected] = useState('toate')
   const [selectedFolder, setSelectedFolder] = useState('toate')
@@ -627,6 +671,7 @@ function MaterialsPage({ materii, materiale, subfolders, userId, onAddSubject, o
                 material={material}
                 subject={subjectFor(material.materie_id)}
                 onShare={onShare}
+                onDelete={onDelete}
                 onOpen={onOpen}
               />
             })}</div>
@@ -637,51 +682,45 @@ function MaterialsPage({ materii, materiale, subfolders, userId, onAddSubject, o
   )
 }
 
-function MaterialCard({ material, subject, onShare, onOpen }: {
+function MaterialCard({ material, subject, onShare, onDelete, onOpen }: {
   material: Material
   subject?: Materie
   onShare: (material: Material) => void
+  onDelete: (material: Material) => void
   onOpen: (material: Material) => void
 }) {
   const [previewUrl, setPreviewUrl] = useState('')
-  const [fileName, setFileName] = useState('')
+  const fileInfo = material.tip === 'fisier' ? getFileMaterialInfo(material.continut) : null
+  const fileUrl = fileInfo ? getFileMaterialUrl(fileInfo) : ''
 
   useEffect(() => {
     if (material.tip !== 'fisier') return
     let active = true
     let objectUrl = ''
-    try {
-      const info = JSON.parse(material.continut) as {
-        localFileId?: string
-        url?: string
-        name: string
-        type: string
-      }
-      setFileName(info.name)
-      if (info.url && info.type.startsWith('image/')) {
-        setPreviewUrl(info.url)
-      } else if (info.localFileId && info.type.startsWith('image/')) {
-        void getLocalFile(info.localFileId).then((record) => {
-          if (!active || !record) return
-          objectUrl = URL.createObjectURL(record.blob)
-          setPreviewUrl(objectUrl)
-        })
-      }
-    } catch {
-      setFileName('')
+    setPreviewUrl('')
+    if (fileUrl && fileInfo?.type.startsWith('image/')) {
+      setPreviewUrl(fileUrl)
+    } else if (fileInfo?.localFileId && fileInfo.type.startsWith('image/')) {
+      void getLocalFile(fileInfo.localFileId).then((record) => {
+        if (!active || !record) return
+        objectUrl = URL.createObjectURL(record.blob)
+        setPreviewUrl(objectUrl)
+      })
     }
     return () => {
       active = false
       if (objectUrl) URL.revokeObjectURL(objectUrl)
     }
-  }, [material])
+  }, [fileInfo?.localFileId, fileInfo?.type, fileUrl, material.tip])
 
   const typeLabel = material.tip === 'link' ? 'Link' : material.tip === 'fisier' ? 'Fișier' : 'Notiță'
   return (
     <article className="material-card">
       <div className="material-card-top">
         {previewUrl ? (
-          <img className="material-image-preview" src={previewUrl} alt={fileName} />
+          <img className="material-image-preview" src={previewUrl} alt={fileInfo?.name ?? material.titlu} />
+        ) : fileUrl && (fileInfo?.type === 'application/pdf' || fileInfo?.name.toLowerCase().endsWith('.pdf')) ? (
+          <iframe className="material-pdf-preview" src={fileUrl} title={`Previzualizare ${fileInfo.name}`} />
         ) : (
           <span className="material-type-icon" style={{ '--subject-color': subject?.culoare ?? '#7c6cf2' } as React.CSSProperties}>
             {material.tip === 'link' ? <Link2 size={19} /> : <FileText size={19} />}
@@ -693,16 +732,21 @@ function MaterialCard({ material, subject, onShare, onOpen }: {
         <span className="subject-name" style={{ color: subject?.culoare ?? '#7c6cf2' }}>{subject?.nume ?? 'Materie'} · {typeLabel}</span>
         <h3>{material.titlu}</h3>
         {material.tip === 'fisier' ? (
-          <p className="material-file-name">{fileName || 'Fișier'}</p>
+          <p className="material-file-name">{fileInfo?.name || 'Fișier'}</p>
         ) : (
           <p>{material.continut}</p>
         )}
       </button>
       <div className="material-card-actions">
-        <button className="text-button" onClick={() => onOpen(material)}>Deschide <ArrowLeft className="arrow-rotated" size={14} /></button>
+        {material.tip === 'fisier' && fileUrl ? (
+          <a className="text-button material-file-action" href={fileUrl} target="_blank" rel="noreferrer" aria-label={`Deschide sau descarcă ${fileInfo?.name ?? material.titlu}`}><Download size={14} /> Deschide / Descarcă fișierul</a>
+        ) : (
+          <button className="text-button" onClick={() => onOpen(material)}>Deschide <ArrowLeft className="arrow-rotated" size={14} /></button>
+        )}
         {material.tip !== 'fisier' || !isLocalFileMaterial(material) ? (
           <button className="share-button" onClick={() => onShare(material)} title="Generează link și copiază"><Share2 size={15} /> Trimite</button>
         ) : null}
+        <button className="text-button material-delete-button" onClick={() => onDelete(material)} aria-label={`Șterge ${material.titlu}`} title="Șterge materialul"><Trash2 size={15} /></button>
       </div>
     </article>
   )
@@ -721,7 +765,7 @@ function SharedPage({ materii, materiale, onShare, onStop, loading }: {
           const subject = subjectFor(material.materie_id)
           return <article className="shared-card" key={material.id}>
             <span className="material-type-icon small" style={{ '--subject-color': subject?.culoare ?? '#7c6cf2' } as React.CSSProperties}>{material.tip === 'link' ? <Link2 size={18} /> : <FileText size={18} />}</span>
-            <div className="shared-info"><h3>{material.titlu}</h3><p><span style={{ color: subject?.culoare ?? '#7c6cf2' }}>{subject?.nume ?? 'Materie'}</span> · {material.tip === 'link' ? 'Link' : material.tip === 'fisier' ? 'Fișier local' : 'Notiță'}</p><span className="share-url">{window.location.origin}/share/{material.cod_share}</span></div>
+            <div className="shared-info"><h3>{material.titlu}</h3><p><span style={{ color: subject?.culoare ?? '#7c6cf2' }}>{subject?.nume ?? 'Materie'}</span> · {material.tip === 'link' ? 'Link' : material.tip === 'fisier' ? 'Fișier' : 'Notiță'}</p><span className="share-url">{window.location.origin}/share/{material.cod_share}</span></div>
             <div className="shared-actions"><button className="button button-secondary compact" onClick={() => onShare(material)}><Copy size={15} /> Copiază linkul</button><button className="stop-share" onClick={() => onStop(material)}>Oprește</button></div>
           </article>
         })}</div>
@@ -860,14 +904,7 @@ function PublicSharePage() {
             {material.tip === 'link' ? (
               <a className="public-link-content" href={material.continut} target="_blank" rel="noreferrer"><Link2 size={18} />{material.continut}</a>
             ) : material.tip === 'fisier' ? (
-              (() => {
-                try {
-                  const info = JSON.parse(material.continut) as { url?: string; name: string }
-                  return info.url ? <a className="button button-primary" href={info.url} target="_blank" rel="noreferrer"><Download size={17} /> {info.name}</a> : <p className="public-body">Fișier păstrat local pe dispozitiv.</p>
-                } catch {
-                  return <p className="public-body">Fișier indisponibil.</p>
-                }
-              })()
+              <SharedFileContent material={material} />
             ) : <p className="public-body">{material.continut}</p>}
             <div className="public-save">
               <div><h3>Vrei să-l păstrezi?</h3><p>Adaugă materialul în colecția ta de învățat.</p></div>
@@ -878,6 +915,21 @@ function PublicSharePage() {
       </main>
       {modal && material && <SaveMaterialModal materii={materii} material={material} userId={userId!} onClose={() => setModal(false)} onNotify={notify} />}
       {toast && <Toast toast={toast} />}
+    </div>
+  )
+}
+
+function SharedFileContent({ material }: { material: Material }) {
+  const info = getFileMaterialInfo(material.continut)
+  const fileUrl = info ? getFileMaterialUrl(info) : ''
+  if (!info || info.localFileId || !fileUrl) return <p className="public-body">Fișierul nu este disponibil.</p>
+  const isImage = info.type.startsWith('image/')
+  const isPdf = info.type === 'application/pdf' || info.name.toLowerCase().endsWith('.pdf')
+  return (
+    <div className="public-file-content">
+      {isImage ? <img className="public-file-image" src={fileUrl} alt={info.name} /> : null}
+      {isPdf ? <iframe className="public-file-pdf" src={fileUrl} title={`Previzualizare ${info.name}`} /> : null}
+      <a className="button button-primary" href={fileUrl} target="_blank" rel="noreferrer"><Download size={17} /> Deschide / Descarcă fișierul</a>
     </div>
   )
 }
@@ -986,44 +1038,30 @@ function SubjectModal({ onClose, onSubmit }: { onClose: () => void; onSubmit: (n
   </form></Modal>
 }
 
-function MaterialModal({ materii, subfolders, onClose, onSubmit }: { materii: Materie[]; subfolders: Subfolder[]; onClose: () => void; onSubmit: (values: { materie_id: string; titlu: string; tip: 'notita' | 'link' | 'fisier'; continut: string; file?: File; local?: boolean; folder_id?: string }) => Promise<void> }) {
+function MaterialModal({ materii, subfolders, onClose, onSubmit }: { materii: Materie[]; subfolders: Subfolder[]; onClose: () => void; onSubmit: (values: { materie_id: string; titlu: string; tip: 'notita' | 'link' | 'fisier'; continut: string; file?: File; folder_id?: string }) => Promise<void> }) {
   const [subjectId, setSubjectId] = useState(materii[0]?.id ?? '')
   const [folderId, setFolderId] = useState('')
   const [title, setTitle] = useState('')
   const [type, setType] = useState<'notita' | 'link' | 'fisier'>('notita')
   const [content, setContent] = useState('')
   const [file, setFile] = useState<File | null>(null)
-  const [saveLocally, setSaveLocally] = useState(true)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const submit = async (event: FormEvent) => {
     event.preventDefault(); setBusy(true); setError('')
     try {
       if (type === 'fisier') {
-        if (!file) throw new Error('Alege o poză sau un fișier.')
-        if (file.size > 25 * 1024 * 1024) throw new Error('Fișierul trebuie să fie mai mic de 25 MB.')
-        if (saveLocally) {
-          const saved = await saveLocalFile(file)
-          await onSubmit({
-            materie_id: subjectId,
-            titlu: title.trim() || file.name,
-            tip: 'fisier',
-            continut: JSON.stringify({ localFileId: saved.id, name: saved.name, type: saved.type, size: saved.size }),
-            file,
-            local: true,
-            folder_id: folderId || undefined,
-          })
-        } else {
-          await onSubmit({
-            materie_id: subjectId,
-            titlu: title.trim() || file.name,
-            tip: 'fisier',
-            continut: '',
-            file,
-            local: false,
-            folder_id: folderId || undefined,
-          })
-        }
+        if (!file) throw new Error('Alege un fișier de încărcat.')
+        if (file.size > 10 * 1024 * 1024) throw new Error('Fișierul depășește limita de 10 MB.')
+        if (!isSupportedMaterialFile(file)) throw new Error('Tipul fișierului nu este acceptat. Încarcă o imagine, un PDF sau un document.')
+        await onSubmit({
+          materie_id: subjectId,
+          titlu: title.trim() || file.name,
+          tip: 'fisier',
+          continut: '',
+          file,
+          folder_id: folderId || undefined,
+        })
       } else {
         await onSubmit({ materie_id: subjectId, titlu: title.trim(), tip: type, continut: content.trim(), folder_id: folderId || undefined })
       }
@@ -1034,13 +1072,10 @@ function MaterialModal({ materii, subfolders, onClose, onSubmit }: { materii: Ma
   return <Modal title="Material nou" onClose={onClose}>{materii.length ? <form onSubmit={submit} className="form-stack">
     <label className="field-label">Materia<select value={subjectId} onChange={(event) => { setSubjectId(event.target.value); setFolderId('') }} required>{materii.map((subject) => <option key={subject.id} value={subject.id}>{subject.nume}</option>)}</select></label>
     <label className="field-label">Subfolder <span className="optional-label">opțional</span><select value={folderId} onChange={(event) => setFolderId(event.target.value)}><option value="">Fără subfolder</option>{subfolders.filter((folder) => folder.materie_id === subjectId).map((folder) => <option key={folder.id} value={folder.id}>{folder.nume}</option>)}</select></label>
-    <label className="field-label">Titlul materialului<input required value={title} onChange={(event) => setTitle(event.target.value)} placeholder="ex. Teorema lui Pitagora" maxLength={120} /></label>
-    <fieldset className="type-picker"><legend>Tipul materialului</legend><div className="type-options"><button type="button" className={type === 'notita' ? 'chosen' : ''} onClick={() => setType('notita')}><FileText size={17} /> Notiță</button><button type="button" className={type === 'link' ? 'chosen' : ''} onClick={() => setType('link')}><Link2 size={17} /> Link</button><button type="button" className={type === 'fisier' ? 'chosen' : ''} onClick={() => setType('fisier')}><Upload size={17} /> Poză/Fișier</button></div></fieldset>
+    <label className="field-label">Titlul materialului{type !== 'fisier' && <span className="optional-label">obligatoriu</span>}<input required={type !== 'fisier'} value={title} onChange={(event) => setTitle(event.target.value)} placeholder={type === 'fisier' ? 'Implicit: numele fișierului' : 'ex. Teorema lui Pitagora'} maxLength={120} /></label>
+    <fieldset className="type-picker"><legend>Tipul materialului</legend><div className="type-options"><button type="button" className={type === 'notita' ? 'chosen' : ''} onClick={() => setType('notita')}><FileText size={17} /> Notiță</button><button type="button" className={type === 'link' ? 'chosen' : ''} onClick={() => setType('link')}><Link2 size={17} /> Link</button><button type="button" className={type === 'fisier' ? 'chosen' : ''} onClick={() => setType('fisier')}><Upload size={17} /> Fișier</button></div></fieldset>
     {type === 'fisier' ? (
-      <>
-        <label className="field-label">Fișier de pe dispozitiv<input type="file" accept="image/*,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.zip" required onChange={(event) => setFile(event.target.files?.[0] ?? null)} /><span className="optional-label">Dimensiune maximă: 25 MB.</span></label>
-        <fieldset className="storage-picker"><legend>Unde îl păstrezi?</legend><div className="type-options"><button type="button" className={saveLocally ? 'chosen' : ''} onClick={() => setSaveLocally(true)}>Numai pe acest dispozitiv</button><button type="button" className={!saveLocally ? 'chosen' : ''} onClick={() => setSaveLocally(false)}>În contul meu</button></div></fieldset>
-      </>
+      <label className="field-label">Fișier de pe dispozitiv<input type="file" accept="image/*,.pdf,.doc,.docx,.odt,.rtf,.txt,.xls,.xlsx,.ppt,.pptx,.csv" required onChange={(event) => setFile(event.target.files?.[0] ?? null)} /><span className="optional-label">Imagini, PDF sau documente · maximum 10 MB.</span></label>
     ) : (
       <label className="field-label">{type === 'link' ? 'Adresa linkului' : 'Conținut'}{type === 'link' ? <input type="url" required value={content} onChange={(event) => setContent(event.target.value)} placeholder="https://..." /> : <textarea required rows={5} value={content} onChange={(event) => setContent(event.target.value)} placeholder="Scrie ideile importante aici..." />}</label>
     )}
@@ -1110,10 +1145,15 @@ function MaterialDetail({ material, subject, materiale, userId, onClose }: {
     setFileInfo(null)
     setFileError('')
     try {
-      const info = JSON.parse(selectedFile.continut) as { localFileId?: string; url?: string; name: string; type: string; size: number }
+      const info = getFileMaterialInfo(selectedFile.continut)
+      if (!info) {
+        setFileError('Informațiile fișierului sunt invalide.')
+        return
+      }
       setFileInfo(info)
-      if (info.url) {
-        setFileUrl(info.url)
+      const remoteUrl = getFileMaterialUrl(info)
+      if (remoteUrl) {
+        setFileUrl(remoteUrl)
         return
       }
       if (!info.localFileId) {
@@ -1166,7 +1206,7 @@ function MaterialDetail({ material, subject, materiale, userId, onClose }: {
     }
   }
 
-  return <Modal title={material.tip === 'link' ? 'Link util' : material.tip === 'fisier' ? 'Fișier local' : 'Notiță'} onClose={onClose}>
+  return <Modal title={material.tip === 'link' ? 'Link util' : material.tip === 'fisier' ? 'Fișier' : 'Notiță'} onClose={onClose}>
     <div className="detail-subject" style={{ color: subject?.culoare ?? '#7c6cf2' }}>{subject?.nume ?? 'Materie'}</div><h2 className="detail-title">{material.titlu}</h2>
     {material.tip === 'link' ? (
       <a href={material.continut} target="_blank" rel="noreferrer" className="detail-link"><Link2 size={17} /> Deschide linkul</a>
@@ -1201,7 +1241,7 @@ function MaterialDetail({ material, subject, materiale, userId, onClose }: {
             ) : (
               <div className="file-preview-empty"><FileText size={38} /><p>Previzualizare disponibilă pentru imagini și PDF-uri.</p></div>
             )}
-            <a className="button button-primary" href={fileUrl} download={fileInfo?.name}><Download size={17} /> Descarcă fișierul</a>
+            <a className="button button-primary" href={fileUrl} target="_blank" rel="noreferrer" download={fileInfo?.name}><Download size={17} /> Deschide / Descarcă fișierul</a>
           </>
         ) : <p className="detail-content">Se deschide fișierul...</p>}
         {fileInfo && <p className="local-file-meta">{fileInfo.name} · {formatFileSize(fileInfo.size)}</p>}
@@ -1268,13 +1308,78 @@ function formatFileSize(size: number) {
   return `${(size / (1024 * 1024)).toFixed(1)} MB`
 }
 
+function getFileMaterialInfo(content: string): FileMaterialInfo | null {
+  try {
+    const value: unknown = JSON.parse(content)
+    if (value && typeof value === 'object' && !Array.isArray(value)) {
+      const info = value as Partial<FileMaterialInfo>
+      const url = typeof info.url === 'string' ? info.url : undefined
+      return {
+        path: typeof info.path === 'string' ? info.path : url ? storagePathFromPublicUrl(url) : undefined,
+        url,
+        name: typeof info.name === 'string' ? info.name : 'Fișier',
+        type: typeof info.type === 'string' ? info.type : '',
+        size: typeof info.size === 'number' ? info.size : 0,
+        localFileId: typeof info.localFileId === 'string' ? info.localFileId : undefined,
+      }
+    }
+  } catch {
+    // Older records may store a URL or storage path directly.
+  }
+  if (!content.trim()) return null
+  const isUrl = /^https?:\/\//i.test(content)
+  const nameFromPath = content.split('/').pop() || 'Fișier'
+  let name = nameFromPath
+  try { name = decodeURIComponent(nameFromPath) } catch { /* Keep the original file name. */ }
+  return {
+    path: isUrl ? storagePathFromPublicUrl(content) : content,
+    url: isUrl ? content : undefined,
+    name,
+    type: name.toLowerCase().endsWith('.pdf') ? 'application/pdf' : '',
+    size: 0,
+  }
+}
+
+function storagePathFromPublicUrl(url: string) {
+  try {
+    const pathname = new URL(url).pathname
+    const prefix = '/storage/v1/object/public/materiale/'
+    const prefixIndex = pathname.indexOf(prefix)
+    if (prefixIndex === -1) return undefined
+    return decodeURIComponent(pathname.slice(prefixIndex + prefix.length))
+  } catch {
+    return undefined
+  }
+}
+
+function getFileMaterialUrl(info: FileMaterialInfo) {
+  if (info.url) return info.url
+  if (!info.path || !supabase || info.localFileId) return ''
+  return supabase.storage.from('materiale').getPublicUrl(info.path).data.publicUrl
+}
+
+function isSupportedMaterialFile(file: File) {
+  if (file.type.startsWith('image/')) return true
+  return /\.(pdf|doc|docx|odt|rtf|txt|xls|xlsx|ppt|pptx|csv)$/i.test(file.name)
+}
+
+function explainStorageError(message: string) {
+  const normalized = message.toLowerCase()
+  if (normalized.includes('bucket') && (normalized.includes('not found') || normalized.includes('does not exist'))) {
+    return 'Bucketul „materiale” nu a fost găsit. Verifică configurarea Supabase Storage.'
+  }
+  if (normalized.includes('maximum allowed size') || normalized.includes('entity too large') || normalized.includes('file size')) {
+    return 'Fișierul depășește limita de 10 MB permisă de stocare.'
+  }
+  if (normalized.includes('row-level security') || normalized.includes('permission') || normalized.includes('unauthorized')) {
+    return 'Nu ai permisiunea să încarci fișiere. Verifică politicile Storage din Supabase.'
+  }
+  return `Încărcarea fișierului a eșuat. Verifică dimensiunea și setările Supabase Storage. Detalii: ${message}`
+}
+
 function isLocalFileMaterial(material: Material) {
   if (material.tip !== 'fisier') return false
-  try {
-    return Boolean((JSON.parse(material.continut) as { localFileId?: string }).localFileId)
-  } catch {
-    return false
-  }
+  return Boolean(getFileMaterialInfo(material.continut)?.localFileId)
 }
 
 function subfoldersKey(userId: string) {

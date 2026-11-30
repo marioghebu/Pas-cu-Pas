@@ -114,7 +114,8 @@ a { color: inherit; }
 .subject-name { display: block; margin-bottom: 7px; font-size: 10px; font-weight: 700; }
 .material-card-copy h3 { display: -webkit-box; overflow: hidden; margin: 0 0 7px; font: 700 14px 'Manrope', sans-serif; line-height: 1.4; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
 .material-card-copy p { display: -webkit-box; overflow: hidden; margin: 0; color: #9291a1; font-size: 11px; line-height: 1.6; -webkit-line-clamp: 3; -webkit-box-orient: vertical; }
-.material-card-actions { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-top: 13px; margin-top: auto; border-top: 1px solid #f2f1f6; }
+.material-card-actions { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; padding-top: 13px; margin-top: auto; border-top: 1px solid #f2f1f6; }
+.material-card-actions .material-file-action { flex-basis: 100%; }
 .text-button, .share-button { display: inline-flex; align-items: center; gap: 5px; padding: 0; border: 0; background: none; color: #77768a; font-size: 11px; font-weight: 600; }
 .text-button:hover, .share-button { color: #7164dd; }
 .arrow-rotated { transform: rotate(180deg); }
@@ -168,9 +169,10 @@ a { color: inherit; }
 .file-preview-empty { min-height: 220px; display: grid; place-content: center; justify-items: center; gap: 10px; color: #9291a1; background: #faf9fd; border: 1px solid #efedf5; border-radius: 12px; }
 .file-preview-empty p { margin: 0; font-size: 12px; }
 .material-image-preview { width: 38px; height: 38px; object-fit: cover; border: 1px solid #efedf5; border-radius: 12px; }
+.material-pdf-preview { width: 38px; height: 38px; border: 1px solid #efedf5; border-radius: 12px; pointer-events: none; }
 .material-file-name { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.storage-picker { margin: 0; padding: 0; border: 0; }
-.storage-picker legend { margin-bottom: 9px; color: #555468; font-size: 12px; font-weight: 700; }
+.material-delete-button { color: #bd727b; }
+.material-delete-button:hover { color: #a63847; }
 .heading-actions { flex-wrap: wrap; justify-content: flex-end; }
 .folder-toolbar { display: flex; gap: 7px; margin: -10px 0 18px; overflow-x: auto; }
 .folder-chip { flex: 0 0 auto; min-height: 36px; display: inline-flex; align-items: center; gap: 7px; padding: 0 11px; color: #777689; border: 1px solid #eae9f0; border-radius: 10px; background: white; font-size: 11px; font-weight: 600; }
@@ -237,6 +239,9 @@ a { color: inherit; }
 .public-material h1 { margin: 15px 0; font: 800 clamp(24px, 4vw, 32px) 'Manrope', sans-serif; letter-spacing: -1px; }
 .public-body { margin: 0; padding: 19px; color: #666579; background: #faf9fd; border: 1px solid #f0eff5; border-radius: 13px; font-size: 14px; line-height: 1.8; white-space: pre-wrap; }
 .public-link-content { display: inline-flex; align-items: center; gap: 8px; max-width: 100%; padding: 14px; color: #6b5ed9; background: #f6f4ff; border-radius: 11px; font-size: 13px; overflow-wrap: anywhere; }
+.public-file-content { display: grid; justify-items: start; gap: 14px; }
+.public-file-image { width: 100%; max-height: min(65vh, 650px); object-fit: contain; border: 1px solid #efedf5; border-radius: 13px; background: #faf9fd; }
+.public-file-pdf { width: 100%; height: min(65vh, 650px); border: 1px solid #e7e6ed; border-radius: 13px; background: #f4f3f8; }
 .public-save { display: flex; justify-content: space-between; align-items: center; gap: 14px; padding-top: 22px; margin-top: 25px; border-top: 1px solid #efedf5; }
 .public-save h3 { margin: 0 0 5px; font: 700 14px 'Manrope', sans-serif; }
 .public-save p { margin: 0; color: #9998a7; font-size: 11px; }
@@ -322,7 +327,9 @@ html[data-theme='dark'] .file-browser:fullscreen { background: #171722; }
 html[data-theme='dark'] .file-browser-nav,
 html[data-theme='dark'] .preview-controls,
 html[data-theme='dark'] .preview-area,
-html[data-theme='dark'] .file-preview-empty { color: #deddea; background: #222230; border-color: #39384b; }
+html[data-theme='dark'] .file-preview-empty,
+html[data-theme='dark'] .public-file-image,
+html[data-theme='dark'] .public-file-pdf { color: #deddea; background: #222230; border-color: #39384b; }
 html[data-theme='dark'] .file-browser-nav span,
 html[data-theme='dark'] .preview-controls > span { color: #c1c0d0; }
 html[data-theme='dark'] .auth-intro h1,
